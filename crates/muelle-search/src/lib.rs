@@ -15,6 +15,7 @@ mod dictionary;
 mod history;
 mod hotkey;
 mod icons;
+mod ime;
 mod index;
 pub mod input;
 mod render;

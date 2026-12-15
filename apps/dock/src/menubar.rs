@@ -19,6 +19,7 @@
 mod clock;
 mod controls;
 mod events;
+mod gif;
 mod island;
 mod keyboard;
 mod lifecycle;
@@ -153,6 +154,8 @@ const PANEL_CLOSE_TIMER: usize = 10;
 const INPUT_TIMER: usize = 11;
 /// Rereads the Claude Code notices while one shows.
 const NOTICE_TIMER: usize = 12;
+/// The next frame of the user's GIF (see `gif`).
+const GIF_TIMER: usize = 13;
 const INPUT_EVERY_MS: u32 = 250;
 const PANEL_CLOSE_MS: u32 = 140;
 const PANEL_CLOSE_FALLBACK_MS: u32 = PANEL_CLOSE_MS + 140;
@@ -256,6 +259,8 @@ enum Action {
     Bluetooth,
     /// The system monitor: Task Manager, which lists what uses each.
     SystemMonitor,
+    /// The user's GIF: only to look at, it does nothing when clicked.
+    Gif,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,13 +335,25 @@ struct Status {
     battery_percentage: bool,
 }
 
+/// What the system monitor shows: processor and memory as pies with their
+/// percentage, then the network speeds in two short lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MonitorLook {
+    /// `None` until the first reading.
+    cpu: Option<u8>,
+    memory: Option<u8>,
+    /// Ready to draw, such as "↑ 12 KB/s".
+    up: String,
+    down: String,
+}
+
 /// What the bar was last drawn for.
 #[derive(Clone, PartialEq)]
 struct Look {
     tray: tray::Snapshot,
     accessories: [Option<AccessoryReading>; 2],
-    /// The system monitor's lines (see `MenuBar::monitor_lines`) while on.
-    monitor: Option<[String; 4]>,
+    /// The system monitor (see `MenuBar::monitor_look`) while on.
+    monitor: Option<MonitorLook>,
     language: Language,
     screen: RECT,
     scale: f32,
@@ -374,6 +391,8 @@ struct Look {
     held: Option<Action>,
     /// The file of the user's picture, while one is loaded.
     picture: Option<String>,
+    /// The file of the user's GIF beside Task View, while one is chosen.
+    gif: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -794,6 +813,10 @@ pub struct MenuBar {
     held: Option<Action>,
     /// The user's picture for the icon, with the file it came from.
     picture: Option<(String, muelle_shell::icons::IconImage)>,
+    /// The user's GIF beside Task View: the file the settings name, and its
+    /// frames once decoded for the bar's scale (see `gif`). Primary bar only.
+    gif_file: Option<String>,
+    gif: Option<gif::Gif>,
     /// The middle of the icon, in window pixels, while it shows.
     icon_center: Option<(f32, f32)>,
     accessories: Option<accessories::Monitor>,
@@ -804,7 +827,7 @@ pub struct MenuBar {
     monitor_reading: muelle_shell::monitor::Reading,
     /// Widest each monitor column has been at this scale: digits changing
     /// width must not shift the rest of the bar every two seconds.
-    monitor_widths: (f32, [f32; 2]),
+    monitor_widths: (f32, [f32; 3]),
     hwnd: HWND,
     _target: DesktopWindowTarget,
     /// Stable parent: content refreshes must not restart reveal animations.
@@ -989,5 +1012,7 @@ pub enum MirrorEvent {
     Scroll(POINT, i16),
     VolumeFlush,
     ProgressTick,
+    /// The next frame of the GIF on this copy.
+    GifTick,
     Dismiss,
 }

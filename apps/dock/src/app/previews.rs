@@ -206,7 +206,7 @@ impl App {
                 edge: stage.frame.edge,
             },
             stage.scale,
-            Theme::new(stage.key.look),
+            Theme::popup(stage.key.look),
         )?);
         // The view owns its animation and dismissal timer while it is open.
         self.render()?;

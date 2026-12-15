@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::{
     Foundation::TimeSpan,
+    UI::Color,
     UI::Composition::{
         CompositionSpriteShape, CompositionSurfaceBrush, ContainerVisual, SpriteVisual,
         VisualCollection,
@@ -46,6 +47,25 @@ use super::{
 /// How far the app's name rises above the middle of the bar, in DIPs: the
 /// letters sit about this low in their line box at the bar's 13 DIP size.
 const NAME_LIFT: f32 = 1.2;
+/// The system monitor's processor and memory: each its name in stacked
+/// letters, a vertical meter, then its share.
+const MONITOR_SHARE_FONT: f32 = 12.0;
+const MONITOR_NAME_GAP: f32 = 2.0;
+const MONITOR_METER_GAP: f32 = 4.0;
+/// The processor's and memory's meter colours: light on a dark bar, and deeper
+/// on a light or glass one, where pale colours fade into the wallpaper.
+fn monitor_accents(ink: Ink) -> [Color; 2] {
+    let color = |r, g, b| Color {
+        A: 255,
+        R: r,
+        G: g,
+        B: b,
+    };
+    match ink {
+        Ink::Light => [color(232, 124, 92), color(132, 170, 246)],
+        Ink::Dark => [color(214, 78, 32), color(22, 92, 210)],
+    }
+}
 /// How long the grown notch takes to open.
 const OPENING: Duration = Duration::from_millis(280);
 
@@ -280,46 +300,69 @@ impl MenuBar {
             left_end += name.width;
         }
 
-        if let Some(lines) = &look.monitor {
-            let brushes = lines
-                .iter()
-                .map(|line| gfx.text_brush_sized(line, scale, MONITOR_FONT, false, ink))
-                .collect::<Result<Vec<_>>>()?;
+        if let Some(monitor) = &look.monitor {
+            // Processor and memory, each its name in stacked letters, a
+            // vertical meter and its share.
+            let share = |value: Option<u8>| {
+                let text = value.map_or_else(|| "—".to_owned(), |value| format!("{value}%"));
+                gfx.text_brush_sized(&text, scale, MONITOR_SHARE_FONT, true, ink)
+            };
+            let [cpu_accent, memory_accent] = monitor_accents(ink);
+            let gauges = [
+                ("CPU", monitor.cpu, cpu_accent),
+                ("RAM", monitor.memory, memory_accent),
+            ];
+            let shares = [share(monitor.cpu)?, share(monitor.memory)?];
+            let speeds = [
+                gfx.text_brush_sized(&monitor.up, scale, MONITOR_FONT, true, ink)?,
+                gfx.text_brush_sized(&monitor.down, scale, MONITOR_FONT, true, ink)?,
+            ];
             if self.monitor_widths.0 != scale {
-                self.monitor_widths = (scale, [0.0; 2]);
+                self.monitor_widths = (scale, [0.0; 3]);
             }
-            for (column, pair) in brushes.chunks(2).enumerate() {
-                let widest = pair.iter().map(|brush| brush.width).fold(0.0, f32::max);
-                self.monitor_widths.1[column] = self.monitor_widths.1[column].max(widest);
+            let widest = [
+                shares[0].width,
+                shares[1].width,
+                speeds[0].width.max(speeds[1].width),
+            ];
+            for (kept, now) in self.monitor_widths.1.iter_mut().zip(widest) {
+                *kept = kept.max(now);
             }
             let widths = self.monitor_widths.1;
             let zone_left = left_end + px(ITEM_GAP);
             let mut left = zone_left;
-            for column in 0..2 {
-                for (row, brush) in brushes[column * 2..column * 2 + 2].iter().enumerate() {
-                    let top = if row == 0 {
-                        height / 2.0 - brush.height + px(MONITOR_TUCK)
-                    } else {
-                        height / 2.0 - px(MONITOR_TUCK)
-                    };
-                    let visual = c.CreateSpriteVisual()?;
-                    visual.SetSize(Vector2 {
-                        X: brush.width,
-                        Y: brush.height,
-                    })?;
-                    visual.SetOffset(Vector3 {
-                        X: left.round(),
-                        Y: top.round(),
-                        Z: 0.0,
-                    })?;
-                    visual.SetBrush(&brush.brush)?;
-                    layers.InsertAtTop(&visual)?;
-                }
-                left += widths[column];
-                if column == 0 {
-                    left += px(MONITOR_COLUMN_GAP);
-                }
+            for (column, ((name, value, accent), label)) in
+                gauges.into_iter().zip(&shares).enumerate()
+            {
+                let name = gfx.stacked_label(name, scale, ink)?;
+                place(&layers, &name, left, 0.0)?;
+                left += name.width + px(MONITOR_NAME_GAP);
+                let meter = gfx.vertical_meter(value, scale, accent, ink)?;
+                place(&layers, &meter, left, 0.0)?;
+                left += meter.width + px(MONITOR_METER_GAP);
+                place(&layers, label, left, px(NAME_LIFT) * 0.5)?;
+                left += widths[column] + px(MONITOR_COLUMN_GAP);
             }
+            for (row, brush) in speeds.iter().enumerate() {
+                let top = if row == 0 {
+                    height / 2.0 - brush.height + px(MONITOR_TUCK)
+                } else {
+                    height / 2.0 - px(MONITOR_TUCK)
+                };
+                let visual = c.CreateSpriteVisual()?;
+                visual.SetSize(Vector2 {
+                    X: brush.width,
+                    Y: brush.height,
+                })?;
+                visual.SetOffset(Vector3 {
+                    X: left.round(),
+                    Y: top.round(),
+                    Z: 0.0,
+                })?;
+                visual.SetBrush(&brush.brush)?;
+                layers.InsertAtTop(&visual)?;
+            }
+            left += widths[2];
             self.zones
                 .push((zone_left - slop, left + slop, Action::SystemMonitor));
             left_end = left + px(ITEM_GAP);
@@ -338,7 +381,7 @@ impl MenuBar {
             ));
         }
         items.push((
-            gfx.text_brush(&look.clock, scale, false, ink)?,
+            gfx.text_brush(&look.clock, scale, true, ink)?,
             Action::Clock,
         ));
         items.push((gfx.control_center_brush(scale, ink)?, Action::QuickSettings));
@@ -391,7 +434,7 @@ impl MenuBar {
             if status.battery_percentage {
                 battery_label = Some((
                     items.len(),
-                    gfx.text_brush(&format!("{}%", battery.percent), scale, false, ink)?,
+                    gfx.text_brush(&format!("{}%", battery.percent), scale, true, ink)?,
                 ));
             }
             items.push((
@@ -404,7 +447,7 @@ impl MenuBar {
             let value = device
                 .percent
                 .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"));
-            accessory_labels.push((items.len(), gfx.text_brush(&value, scale, false, ink)?));
+            accessory_labels.push((items.len(), gfx.text_brush(&value, scale, true, ink)?));
             let icon = match device.kind {
                 AccessoryKind::Mouse => glyph::MOUSE,
                 AccessoryKind::Headset => glyph::HEADSET,
@@ -434,6 +477,12 @@ impl MenuBar {
         if status.buttons.task_view {
             items.push((symbol(&[(glyph::TASK_VIEW, 1.0)])?, Action::TaskView));
         }
+        // The user's GIF sits just left of Task View.
+        if look.gif.is_some()
+            && let Some(gif) = self.gif_brush(gfx, scale)
+        {
+            items.push((gif, Action::Gif));
+        }
         if status.buttons.widgets {
             items.push((symbol(&[(glyph::WIDGETS, 1.0)])?, Action::Widgets));
         }
@@ -456,7 +505,7 @@ impl MenuBar {
             }
             // The battery icon and its percentage form one control.
             // Accessory readings are passive status indicators, not controls.
-            if *action != Action::AccessoryIndicator {
+            if !matches!(action, Action::AccessoryIndicator | Action::Gif) {
                 self.zones.push((left - slop, zone_right + slop, *action));
             }
             right = left - px(ITEM_GAP);

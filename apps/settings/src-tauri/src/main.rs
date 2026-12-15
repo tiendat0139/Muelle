@@ -343,6 +343,53 @@ async fn menu_icon_preview(path: String) -> Option<String> {
     .flatten()
 }
 
+/// Asks for a GIF for the menu bar and keeps a copy of it, whose path it
+/// returns; `None` if the user cancels. A GIF that cannot play is refused with
+/// its `Problem` code.
+#[tauri::command]
+async fn pick_menu_gif(
+    window: tauri::WebviewWindow,
+    current: Option<String>,
+    name: String,
+) -> Result<Option<String>, String> {
+    let owner = window
+        .hwnd()
+        .map(|hwnd| hwnd.0 as isize)
+        .unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(picked) = muelle_shell::folder::pick_gif(owner, &name) else {
+            return Ok(None);
+        };
+        let source = std::path::Path::new(&picked);
+        // Refused here, not later on the bar, if it does not decode.
+        muelle_shell::menu_gif::load(source, 22, 60).map_err(|p| p.code().to_owned())?;
+        muelle_shell::menu_gif::import(source, current.as_deref().map(std::path::Path::new))
+            .map(|copy| Some(copy.to_string_lossy().into_owned()))
+            .map_err(|problem| problem.code().to_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// The chosen GIF as it is, so the window can play it.
+#[tauri::command]
+async fn menu_gif_preview(path: String) -> Option<String> {
+    use base64::Engine;
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).ok()?;
+        (bytes.len() as u64 <= muelle_shell::menu_gif::MAX_BYTES && bytes.starts_with(b"GIF8"))
+            .then(|| {
+                format!(
+                    "data:image/gif;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )
+            })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Downloads the signed installer and runs it; the installer stops the dock,
 /// replaces both apps and starts the dock again. This process exits.
 #[tauri::command]
@@ -505,6 +552,8 @@ fn main() {
             pick_clock_target,
             pick_menu_icon,
             menu_icon_preview,
+            pick_menu_gif,
+            menu_gif_preview,
             check_update,
             install_update,
             open_release_notes,

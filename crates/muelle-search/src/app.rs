@@ -27,6 +27,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_OEM_COMMA, VK_PRIOR,
     VK_RETURN, VK_SHIFT, VK_TAB, VK_UP,
@@ -34,12 +35,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetCaretBlinkTime, GetCursorPos, GetForegroundWindow, GetMessageW,
-    HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, SC_CLOSE, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SYSCHAR, WM_SYSCOMMAND, WM_TIMER, WNDCLASSW,
+    HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MSG,
+    PBT_APMPOWERSTATUSCHANGE, PBT_POWERSETTINGCHANGE, PostMessageW, PostQuitMessage,
+    RegisterClassW, SC_CLOSE, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_POWERBROADCAST, WM_SYSCHAR, WM_SYSCOMMAND, WM_TIMER, WNDCLASSW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, Result, w};
@@ -48,6 +51,7 @@ use crate::contents;
 use crate::dictionary::{self, Definition, Dictionary};
 use crate::history::History;
 use crate::icons::{self, Loaded};
+use crate::ime;
 use crate::index;
 use crate::input::{self, Edit, Typing, key_down};
 use crate::render::{self, Layout, Look, Renderer, View};
@@ -203,9 +207,17 @@ struct App {
     scale: f32,
     look: Look,
     host_backdrop: bool,
+    /// Tells this process when Energy Saver turns on or off. Without it
+    /// the state comes from `GetSystemPowerStatus`, which on some machines
+    /// misses Windows 11 Energy Saver: the window then asks for a blur
+    /// Windows will not draw and shows a flat gray.
+    _saver_watch: power::SaverWatch,
     caret_visible: bool,
     last_mouse: (i32, i32),
     typing: Typing,
+    /// How many characters before the caret an input method is still
+    /// composing (see `ime`).
+    composed: usize,
 }
 
 thread_local! {
@@ -311,6 +323,8 @@ fn install(window: HWND, config: Config, config_path: PathBuf) -> Result<()> {
     let strings = strings::for_language(config.language);
     let appearance = config.appearance;
     let config = config.search;
+    // Before the first look: Windows supplies the current state on registering.
+    let saver_watch = power::SaverWatch::new(window.0 as isize);
     let look = look(&config, appearance);
     let registered = hotkey::register(window, config.shortcut());
     let history_path = config_path.with_file_name("search-history.tsv");
@@ -361,16 +375,14 @@ fn install(window: HWND, config: Config, config_path: PathBuf) -> Result<()> {
         scale: 1.0,
         look,
         host_backdrop,
+        _saver_watch: saver_watch,
         caret_visible: true,
         last_mouse: (0, 0),
         typing: Typing::default(),
+        composed: 0,
     };
     app.rebuild_index(true);
-    app.look.glass = effective_glass(
-        app.look.glass,
-        app.host_backdrop,
-        is_auto_theme(app.config.theme, app.appearance),
-    );
+    app.look.glass = effective_glass(app.look.glass, app.host_backdrop);
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     rest_later(window);
     Ok(())
@@ -389,19 +401,15 @@ fn chosen_appearance(theme: SearchTheme, appearance: Appearance) -> Appearance {
     }
 }
 
-fn is_auto_theme(theme: SearchTheme, appearance: Appearance) -> bool {
-    chosen_appearance(theme, appearance) == Appearance::Auto
-}
-
-/// Drops the DWM host backdrop when the OS rejects it, falling back to solid
-/// only for `Appearance::Auto` and keeping translucent fill for explicit themes.
-fn effective_glass(glass: Glass, host_backdrop: bool, auto_theme: bool) -> Glass {
-    if host_backdrop || glass != Glass::Blurred {
+/// The glass only where the desktop can be blurred behind it; anywhere else
+/// (Energy Saver, transparency effects off, a rejected host backdrop) the
+/// window is drawn solid in its theme. An unblurred tint over the desktop
+/// shows as a murky gray behind the query, not as glass.
+fn effective_glass(glass: Glass, host_backdrop: bool) -> Glass {
+    if glass == Glass::Blurred && host_backdrop {
         glass
-    } else if auto_theme {
-        Glass::Solid
     } else {
-        Glass::Translucent
+        Glass::Solid
     }
 }
 
@@ -462,16 +470,13 @@ fn init_window_style(window: HWND) -> bool {
 /// Refreshes window backdrop opt-in on Windows 11 when showing or restyling
 /// the search window; on Windows 10 it reuses the initial `host_backdrop`
 /// state instead of re-invoking `SetWindowCompositionAttribute` on a live HWND.
-fn style_window(window: HWND, look: Look, host_backdrop: bool, auto_theme: bool) -> (bool, Glass) {
+fn style_window(window: HWND, look: Look, host_backdrop: bool) -> (bool, Glass) {
     let supported = if muelle_shell::system::is_windows_11() {
         init_window_style(window)
     } else {
         host_backdrop
     };
-    (
-        supported,
-        effective_glass(look.glass, supported, auto_theme),
-    )
+    (supported, effective_glass(look.glass, supported))
 }
 
 impl App {
@@ -808,6 +813,7 @@ impl App {
         }
         self.caret_visible = true;
         self.typing = Typing::default();
+        self.composed = 0;
 
         let mut cursor = POINT::default();
         let mut info = MONITORINFO {
@@ -1024,6 +1030,13 @@ impl App {
         self.edited()
     }
 
+    /// The input method's text, in place of what it was composing so far.
+    fn ime_composition(&mut self, composition: ime::Composition) -> Action {
+        self.composed = ime::apply(&mut self.field, self.composed, composition);
+        self.caret_visible = true;
+        self.edited()
+    }
+
     /// The row under a mouse message, if any.
     fn row_under(&self, lparam: LPARAM) -> Option<usize> {
         let y = ((lparam.0 >> 16) as i16) as f32 / self.scale;
@@ -1081,14 +1094,8 @@ fn show(window: HWND) {
     let Some(area) = with_app(App::prepare_show) else {
         return;
     };
-    if let Some((look, host_backdrop, auto_theme)) = with_app(|app| {
-        (
-            app.look,
-            app.host_backdrop,
-            is_auto_theme(app.config.theme, app.appearance),
-        )
-    }) {
-        let (supported, glass) = style_window(window, look, host_backdrop, auto_theme);
+    if let Some((look, host_backdrop)) = with_app(|app| (app.look, app.host_backdrop)) {
+        let (supported, glass) = style_window(window, look, host_backdrop);
         with_app(|app| {
             app.host_backdrop = supported;
             app.look.glass = glass;
@@ -1120,6 +1127,8 @@ fn show(window: HWND) {
 }
 
 fn hide(window: HWND) {
+    // A word left half composed would come back on showing.
+    ime::cancel(window);
     unsafe {
         let _ = KillTimer(Some(window), CARET_TIMER);
         let _ = ShowWindow(window, SW_HIDE);
@@ -1156,6 +1165,26 @@ fn rest(window: HWND) {
     if released {
         power::trim_memory();
     }
+}
+
+/// Picks the look again, glass or solid, and redraws an open window in it.
+fn restyle(window: HWND) {
+    // SAFETY: Asking about our own window.
+    if !unsafe { IsWindowVisible(window) }.as_bool() {
+        return;
+    }
+    let Some((look, host_backdrop)) = with_app(|app| {
+        app.look = look(&app.config, app.appearance);
+        (app.look, app.host_backdrop)
+    }) else {
+        return;
+    };
+    let (supported, glass) = style_window(window, look, host_backdrop);
+    with_app(|app| {
+        app.host_backdrop = supported;
+        app.look.glass = glass;
+    });
+    redraw(window);
 }
 
 /// Schedules a coalesced paint so rapid keystrokes, icon arrivals and caret
@@ -1206,14 +1235,8 @@ fn reload(window: HWND) {
     });
     if changed == Some(true) {
         hide(window);
-        if let Some((look, host_backdrop, auto_theme)) = with_app(|app| {
-            (
-                app.look,
-                app.host_backdrop,
-                is_auto_theme(app.config.theme, app.appearance),
-            )
-        }) {
-            let (supported, glass) = style_window(window, look, host_backdrop, auto_theme);
+        if let Some((look, host_backdrop)) = with_app(|app| (app.look, app.host_backdrop)) {
+            let (supported, glass) = style_window(window, look, host_backdrop);
             with_app(|app| {
                 app.host_backdrop = supported;
                 app.look.glass = glass;
@@ -1329,6 +1352,19 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         }
         // Requests from the dock and from Settings.
         search_link::SHOW => Action::Show,
+        // Energy Saver turned on or off: the next showing picks the glass
+        // again (see `prepare_show`); an open window is restyled now.
+        WM_POWERBROADCAST
+            if wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize
+                || wparam.0 == PBT_POWERSETTINGCHANGE as usize =>
+        {
+            if wparam.0 == PBT_POWERSETTINGCHANGE as usize {
+                // SAFETY: Windows owns the setting payload for this message.
+                unsafe { power::power_setting_changed(lparam) };
+            }
+            restyle(window);
+            return Some(LRESULT(1));
+        }
         search_link::RELOAD => {
             reload(window);
             return Some(LRESULT(1));
@@ -1416,6 +1452,36 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         }
         WM_KEYUP if wparam.0 == usize::from(VK_CONTROL.0) => Action::Redraw,
         WM_CHAR => with_app(|app| app.character(wparam.0 as u16))?,
+        // Input methods (Vietnamese Telex, Japanese): the field shows what is
+        // being composed, so Windows' floating composition window stays away.
+        WM_IME_SETCONTEXT => {
+            let shown = LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
+            // SAFETY: Default handling for our own window, with that one flag off.
+            return Some(unsafe { DefWindowProcW(window, message, wparam, shown) });
+        }
+        WM_IME_STARTCOMPOSITION => {
+            let scale = with_app(|app| app.scale)?;
+            ime::place_candidates(
+                window,
+                (render::TEXT_LEFT * scale) as i32,
+                (render::BAR_HEIGHT * scale) as i32,
+            );
+            return Some(LRESULT(0));
+        }
+        // Handled here, not by default: that would also send the result again
+        // as WM_CHAR.
+        WM_IME_COMPOSITION => {
+            let composition = ime::read(window, lparam.0 as u32);
+            with_app(|app| app.ime_composition(composition))?
+        }
+        // Ended without a result (cancelled): what was composing goes.
+        WM_IME_ENDCOMPOSITION => with_app(|app| {
+            if app.composed == 0 {
+                Action::None
+            } else {
+                app.ime_composition(ime::Composition::default())
+            }
+        })?,
         WM_MOUSEMOVE => with_app(|app| app.mouse_moved(lparam))?,
         WM_LBUTTONUP => with_app(|app| app.clicked(lparam))?,
         // Stop Alt combinations from beeping or opening a window menu.
@@ -1462,27 +1528,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn effective_glass_only_turns_solid_for_auto_when_host_backdrop_fails() {
-        assert_eq!(effective_glass(Glass::Blurred, true, true), Glass::Blurred);
-        assert_eq!(effective_glass(Glass::Blurred, true, false), Glass::Blurred);
-        assert_eq!(effective_glass(Glass::Blurred, false, true), Glass::Solid);
-        assert_eq!(
-            effective_glass(Glass::Blurred, false, false),
-            Glass::Translucent
-        );
-        assert_eq!(
-            effective_glass(Glass::Translucent, false, false),
-            Glass::Translucent
-        );
-        assert_eq!(effective_glass(Glass::Solid, true, false), Glass::Solid);
-    }
-
-    #[test]
-    fn auto_theme_detection_matches_search_and_dock_selection() {
-        assert!(is_auto_theme(SearchTheme::Windows, Appearance::Dark));
-        assert!(is_auto_theme(SearchTheme::Dock, Appearance::Auto));
-        assert!(!is_auto_theme(SearchTheme::Dock, Appearance::Clear));
-        assert!(!is_auto_theme(SearchTheme::Light, Appearance::Auto));
-        assert!(!is_auto_theme(SearchTheme::Dark, Appearance::Auto));
+    fn glass_is_kept_only_where_the_desktop_can_be_blurred() {
+        assert_eq!(effective_glass(Glass::Blurred, true), Glass::Blurred);
+        assert_eq!(effective_glass(Glass::Blurred, false), Glass::Solid);
+        assert_eq!(effective_glass(Glass::Translucent, true), Glass::Solid);
+        assert_eq!(effective_glass(Glass::Translucent, false), Glass::Solid);
+        assert_eq!(effective_glass(Glass::Solid, true), Glass::Solid);
     }
 }

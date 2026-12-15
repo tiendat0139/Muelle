@@ -29,6 +29,8 @@ import {
   type MenuBarIcon,
   menuIconPreview,
   pickMenuIcon,
+  menuGifPreview,
+  pickMenuGif,
   checkUpdate,
   defaultConfig,
   getAutostart,
@@ -340,6 +342,20 @@ export function App() {
     return () => { alive = false; };
   }, [iconFile]);
 
+  const [gifPreview, setGifPreview] = useState<string | null>(null);
+  const [gifProblem, setGifProblem] = useState<GifProblem | null>(null);
+  const gifFile = config?.menuBarGifFile;
+  useEffect(() => {
+    let alive = true;
+    setGifPreview(null);
+    if (gifFile) {
+      menuGifPreview(gifFile)
+        .then((gif) => { if (alive) setGifPreview(gif); })
+        .catch(() => { });
+    }
+    return () => { alive = false; };
+  }, [gifFile]);
+
   const appearance = config?.appearance ?? "auto";
   useEffect(() => {
     getCurrentWindow().setTheme(windowTheme(appearance)).catch(logError("window theme"));
@@ -371,6 +387,14 @@ export function App() {
         if (file) update({ menuBarIconFile: file });
       })
       .catch((code) => setIconProblem(ICON_PROBLEMS.find((problem) => problem === code) ?? "save"));
+  };
+  const chooseMenuGif = () => {
+    pickMenuGif(config.menuBarGifFile ?? null, t.menuBarGifFiles)
+      .then((file) => {
+        setGifProblem(null);
+        if (file) update({ menuBarGifFile: file });
+      })
+      .catch((code) => setGifProblem(GIF_PROBLEMS.find((problem) => problem === code) ?? "save"));
   };
   const menuIcon = config.menuBarIcon ?? "windows";
   const iconShown = config.menuBarCircle ?? true;
@@ -1028,6 +1052,32 @@ export function App() {
                       />
                     </SubRow>
                   </Card>
+                  <Card title={t.menuBarGif}>
+                    <Row label={t.menuBarGifShow} hint={t.menuBarGifShowHint}>
+                      <Toggle
+                        label={t.menuBarGifShow}
+                        checked={config.menuBarGif ?? false}
+                        onChange={(menuBarGif) => { setGifProblem(null); update({ menuBarGif }); }}
+                      />
+                    </Row>
+                    <SubRow
+                      label={t.menuBarGifFile}
+                      hint={gifProblem ? `${t[GIF_PROBLEM_TEXTS[gifProblem]]} ${t.menuBarGifRules}` : t.menuBarGifRules}
+                      open={config.menuBarGif ?? false}
+                    >
+                      <div className="push-group">
+                        {gifPreview ? <img className="gif-preview" src={gifPreview} alt="" /> : null}
+                        {config.menuBarGifFile ? (
+                          <button type="button" className="push" onClick={() => { setGifProblem(null); update({ menuBarGifFile: null }); }}>
+                            {t.menuBarIconRemove}
+                          </button>
+                        ) : null}
+                        <button type="button" className="push" onClick={chooseMenuGif}>
+                          {t.menuBarIconChoose}
+                        </button>
+                      </div>
+                    </SubRow>
+                  </Card>
                 </>
               ) : null}
             </>
@@ -1319,6 +1369,15 @@ const ICON_PROBLEM_TEXTS = {
   dimensions: "menuBarIconBadSize",
   save: "menuBarIconSaveFailed",
 } as const satisfies Record<IconProblem, keyof Texts>;
+
+type GifProblem = "format" | "size" | "save";
+const GIF_PROBLEMS: readonly GifProblem[] = ["format", "size", "save"];
+/** What each refusal of a GIF says. */
+const GIF_PROBLEM_TEXTS = {
+  format: "menuBarGifBadFormat",
+  size: "menuBarGifTooBig",
+  save: "menuBarIconSaveFailed",
+} as const satisfies Record<GifProblem, keyof Texts>;
 
 const THEMES: readonly Appearance[] = ["auto", "light", "dark", "frosted", "clear", "liquidGlass"];
 

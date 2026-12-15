@@ -315,6 +315,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                 }
                 MirrorEvent::VolumeFlush => bar.flush_volume()?,
                 MirrorEvent::ProgressTick => bar.progress_tick(&gfx)?,
+                MirrorEvent::GifTick => bar.gif_tick()?,
                 MirrorEvent::Dismiss => bar.dismiss_island(&gfx)?,
             }
             Ok(())
@@ -402,6 +403,13 @@ pub fn menu_bar_progress_tick() {
 pub fn menu_bar_monitor_tick() {
     with_app("monitor del sistema", |app| match &mut app.menubar {
         Some(bar) => bar.monitor_tick(&app.gfx),
+        None => Ok(()),
+    });
+}
+
+pub fn menu_bar_gif_tick() {
+    with_app("gif de la barra", |app| match &mut app.menubar {
+        Some(bar) => bar.gif_tick(),
         None => Ok(()),
     });
 }

@@ -90,6 +90,39 @@ impl Theme {
             },
         }
     }
+
+    /// The look for popups opened from the dock, such as the window picker and
+    /// context menus: the theme's light or dark palette, dense enough over a
+    /// light native blur that their text stays readable over any wallpaper,
+    /// while the dock itself keeps its glass. Without the native blur the
+    /// panel is opaque, since bare translucency would let the wallpaper show
+    /// sharply through the text.
+    pub fn popup(look: Look) -> Self {
+        let solid = Self::new(Look {
+            glass: Glass::Solid,
+            ..look
+        });
+        if !look.glass.has_backdrop() {
+            return solid;
+        }
+        // Light popups are a near-white veil, as macOS menus are, whatever the
+        // material; dark ones keep the theme's own dark colour.
+        let tint = if look.light {
+            rgba(250, 250, 252, popup_tint_alpha(true))
+        } else {
+            Color {
+                A: popup_tint_alpha(false),
+                ..solid.tint
+            }
+        };
+        Self {
+            glass: look.glass,
+            tint,
+            panel_tint: tint,
+            ..solid
+        }
+    }
+
     /// With `Glass::Solid` (`Appearance::Auto` while Windows transparency is
     /// off or energy saver is on) the material is opaque. With
     /// `Glass::Translucent` (explicit themes without DWM host backdrop) it
@@ -277,6 +310,31 @@ impl Theme {
         }
     }
 
+    /// Context menus: light ones over a blurred desktop are white glass, as
+    /// the search window is (a white veil and a faint white edge); without
+    /// the blur (Energy Saver, transparency off), and in dark themes, an
+    /// opaque panel in the owner's palette, so rows never mix with the text
+    /// behind them.
+    pub(crate) fn for_menu(look: Look) -> Self {
+        let solid = Self::for_popup_look(Look {
+            glass: Glass::Solid,
+            ..look
+        });
+        if !(look.light && look.glass.has_backdrop()) {
+            return solid;
+        }
+        let tint = rgba(255, 255, 255, MENU_GLASS_ALPHA);
+        Self {
+            glass: look.glass,
+            tint,
+            panel_tint: tint,
+            lens: false,
+            sheen: 0,
+            rim: [MENU_GLASS_RIM; 4],
+            ..solid
+        }
+    }
+
     /// A fixed-size blurred panel using the owner's tint, coating and rim.
     pub fn panel(
         &self,
@@ -374,6 +432,18 @@ impl GlassSurface {
         })
     }
 }
+
+/// How much of a popup's palette covers the blur behind it: the wallpaper
+/// shows through as a soft wash of colour, and text keeps nearly the contrast
+/// of an opaque panel. White needs less cover than a dark tint to read as white.
+pub(crate) const fn popup_tint_alpha(light: bool) -> u8 {
+    if light { 135 } else { 165 }
+}
+
+/// White glass for light context menus: how much white covers the blur
+/// (about 45%, as the search window), and the white of its 1px edge (30%).
+pub(crate) const MENU_GLASS_ALPHA: u8 = 115;
+const MENU_GLASS_RIM: u8 = 77;
 
 /// Outline of the icon a dragged app would join in a group.
 const MERGE_ACCENT: Color = rgba(80, 150, 255, 230);

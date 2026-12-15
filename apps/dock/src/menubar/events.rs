@@ -29,8 +29,8 @@ use crate::{
 
 use super::{
     Action, CLOCK_TIMER, HEIGHT, INPUT_EVERY_MS, INPUT_TIMER, Island, IslandAction, IslandSection,
-    Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, NETWORK_TIMER, OFFLINE_GRACE,
-    Status, TRACK_GAP, TRACK_GAP_TIMER, accessory_readings,
+    Look, MONITOR_EVERY_MS, MONITOR_FIRST_MS, MONITOR_TIMER, MenuBar, MonitorLook, NETWORK_TIMER,
+    OFFLINE_GRACE, Status, TRACK_GAP, TRACK_GAP_TIMER, accessory_readings,
     controls::same_volume_indicator,
     island::{available_panel, toggle_panel, usage_moment},
 };
@@ -379,7 +379,7 @@ impl MenuBar {
                     tray.invoke(id, false);
                 }
             }
-            Some(Action::AccessoryIndicator) => {}
+            Some(Action::AccessoryIndicator | Action::Gif) => {}
             // The dock opens it: it knows the apps that are running.
             Some(Action::SystemMenu) => {}
             Some(Action::QuickSettings) => launcher::open_quick_settings_from(origin),
@@ -609,7 +609,7 @@ impl MenuBar {
             accessories: self.accessories.as_ref().map_or([None, None], |monitor| {
                 accessory_readings(&monitor.snapshot())
             }),
-            monitor: self.monitor_lines(),
+            monitor: self.monitor_look(),
             language: strings::language(),
             screen: monitor.screen,
             scale: monitor.scale,
@@ -647,6 +647,7 @@ impl MenuBar {
             library_selected: self.library_selected,
             held: self.held,
             picture: self.picture.as_ref().map(|(file, _)| file.clone()),
+            gif: self.gif_file.clone(),
         };
         self.apply_look(gfx, look)
     }
@@ -720,12 +721,12 @@ impl MenuBar {
         let Some(mut look) = self.look.clone() else {
             return self.refresh(gfx);
         };
-        look.monitor = self.monitor_lines();
+        look.monitor = self.monitor_look();
         self.apply_look(gfx, look)
     }
 
-    /// CPU and memory, then upload and download, as the bar shows them.
-    pub(super) fn monitor_lines(&self) -> Option<[String; 4]> {
+    /// CPU and memory as shares, then upload and download as text.
+    pub(super) fn monitor_look(&self) -> Option<MonitorLook> {
         if !self.widgets.system_monitor {
             return None;
         }
@@ -734,9 +735,6 @@ impl MenuBar {
             strings::language(),
             Language::Es | Language::Fr | Language::Pt | Language::Ru
         );
-        let share = |label: &str, value: Option<u8>| {
-            value.map_or_else(|| format!("{label} —"), |value| format!("{label} {value}%"))
-        };
         let speed = |arrow: char, value: Option<u64>| {
             value.map_or_else(
                 || format!("{arrow} —"),
@@ -748,12 +746,12 @@ impl MenuBar {
                 },
             )
         };
-        Some([
-            share("CPU", reading.cpu),
-            share("RAM", reading.memory),
-            speed('↑', reading.up),
-            speed('↓', reading.down),
-        ])
+        Some(MonitorLook {
+            cpu: reading.cpu,
+            memory: reading.memory,
+            up: speed('↑', reading.up),
+            down: speed('↓', reading.down),
+        })
     }
 
     /// Track changes only need to update the contents of the island.

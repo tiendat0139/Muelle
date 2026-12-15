@@ -21,9 +21,9 @@ use crate::app;
 
 use super::{
     ACCESSORIES_CHANGED, AUDIO_CHANGED, AUDIO_TICK, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
-    DISMISS_ISLAND, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, INPUT_TIMER, ISLAND_HOVER_TIMER,
-    MEDIA_CHANGED, MONITOR_TIMER, MUSIC_FOCUS_LOST, MUSIC_LEVELS_CHANGED, MirrorEvent,
-    NOTICE_TIMER, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER, POINTER_TIMER, PROGRESS_TIMER,
+    DISMISS_ISLAND, GIF_TIMER, HIDE_ANIMATION_DONE, HIDE_ANIMATION_TIMER, INPUT_TIMER,
+    ISLAND_HOVER_TIMER, MEDIA_CHANGED, MONITOR_TIMER, MUSIC_FOCUS_LOST, MUSIC_LEVELS_CHANGED,
+    MirrorEvent, NOTICE_TIMER, PANEL_CLOSE_DONE, PANEL_CLOSE_TIMER, POINTER_TIMER, PROGRESS_TIMER,
     REGISTRY_CHANGED, SPI_SETWORKAREA, STATUS_CHANGED, TICK, TICK_PENDING, TRACK_GAP_TIMER,
     TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, VOLUME_CAPTURE_LOST, VOLUME_TIMER,
     WM_MOUSELEAVE, WM_POWERBROADCAST,
@@ -146,6 +146,7 @@ pub(super) unsafe extern "system" fn mirror_proc(
         WM_TIMER if w.0 == HIDE_ANIMATION_TIMER => MirrorEvent::FinishHide(None),
         WM_TIMER if w.0 == VOLUME_TIMER => MirrorEvent::VolumeFlush,
         WM_TIMER if w.0 == PROGRESS_TIMER => MirrorEvent::ProgressTick,
+        WM_TIMER if w.0 == GIF_TIMER => MirrorEvent::GifTick,
         HIDE_ANIMATION_DONE => MirrorEvent::FinishHide(Some(w.0)),
         PANEL_CLOSE_DONE => MirrorEvent::FinishPanelClose(Some(w.0)),
         DISMISS_ISLAND => MirrorEvent::Dismiss,
@@ -244,6 +245,7 @@ pub(super) unsafe extern "system" fn bar_proc(
         WM_TIMER if w.0 == PROGRESS_TIMER => app::menu_bar_progress_tick(),
         WM_TIMER if w.0 == MONITOR_TIMER => app::menu_bar_monitor_tick(),
         WM_TIMER if w.0 == INPUT_TIMER => app::menu_bar_input_tick(),
+        WM_TIMER if w.0 == GIF_TIMER => app::menu_bar_gif_tick(),
         WM_TIMER if w.0 == NOTICE_TIMER => app::menu_bar_claude_changed(),
         WM_TIMER if w.0 == TRACK_GAP_TIMER => app::menu_bar_media_changed(),
         WM_CAPTURECHANGED => {

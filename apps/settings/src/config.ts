@@ -242,6 +242,8 @@ export interface Config {
   menuBarCircleMenu?: boolean;
   menuBarIcon?: MenuBarIcon;
   menuBarIconFile?: string | null;
+  menuBarGif?: boolean;
+  menuBarGifFile?: string | null;
 }
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
@@ -301,6 +303,10 @@ export const pickClockTarget = (
 export const pickMenuIcon = (current: string | null, images: string) =>
   invoke<string | null>("pick_menu_icon", { current, images });
 export const menuIconPreview = (path: string) => invoke<string | null>("menu_icon_preview", { path });
+/** The kept copy of the GIF chosen; null if the user cancels. */
+export const pickMenuGif = (current: string | null, name: string) =>
+  invoke<string | null>("pick_menu_gif", { current, name });
+export const menuGifPreview = (path: string) => invoke<string | null>("menu_gif_preview", { path });
 export interface UpdateInfo {
   version: string;
   /** Release page with the notes, if the manifest has one. */

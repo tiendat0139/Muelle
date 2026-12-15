@@ -595,6 +595,124 @@ impl Gfx {
         })
     }
 
+    /// A share as a vertical meter: a faint rounded track, filled from the
+    /// bottom in `accent`. `None` (not read yet) leaves the track empty.
+    pub fn vertical_meter(
+        &self,
+        used_percent: Option<u8>,
+        scale: f32,
+        accent: Color,
+        ink: Ink,
+    ) -> Result<LabelBrush> {
+        let width = (5.0 * scale).round().max(3.0);
+        let height = (18.0 * scale).round();
+        let radius = (1.5 * scale).min(width / 2.0);
+        let brush = self.draw(width as u32, height as u32, |dc| {
+            let track = match ink {
+                Ink::Dark => rgb(0.0, 0.0, 0.0, 0.22),
+                Ink::Light => rgb(1.0, 1.0, 1.0, 0.24),
+            };
+            let bar = |top: f32| D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: 0.0,
+                    top,
+                    right: width,
+                    bottom: height,
+                },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            // SAFETY: The brushes live for the drawing calls.
+            unsafe {
+                dc.FillRoundedRectangle(&bar(0.0), &dc.CreateSolidColorBrush(&track, None)?);
+                let percent = f32::from(used_percent.unwrap_or(0).min(100));
+                if percent > 0.0 {
+                    // At least a sliver, so a low share still shows.
+                    let filled = (height * percent / 100.0).max(scale.max(1.0));
+                    let fill = dc.CreateSolidColorBrush(&color_float(accent), None)?;
+                    dc.FillRoundedRectangle(&bar(height - filled), &fill);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(LabelBrush {
+            brush,
+            width,
+            height,
+        })
+    }
+
+    /// A short label with its letters stacked top to bottom ("C", "P", "U"),
+    /// small enough for three to fit the menu bar's height.
+    pub fn stacked_label(&self, text: &str, scale: f32, ink: Ink) -> Result<LabelBrush> {
+        let font = 8.5 * scale;
+        // Capitals of Segoe UI are about 0.7 of the font size; they sit one
+        // `step` apart, closer than the line height, so three fit the bar.
+        let cap = (font * 0.7).ceil();
+        let step = (7.6 * scale).round();
+        // Room for the rounded tops and bottoms of letters such as C and U,
+        // which reach slightly past the capitals' height.
+        let pad = (1.5 * scale).round().max(1.0);
+        let letters: Vec<String> = text.chars().map(String::from).collect();
+        // SAFETY: Strings and structures passed to each call remain alive for its duration.
+        let layouts = unsafe {
+            let format = self.dwrite.CreateTextFormat(
+                text_font(),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                font,
+                w!(""),
+            )?;
+            letters
+                .iter()
+                .map(|letter| -> Result<_> {
+                    let utf16: Vec<u16> = letter.encode_utf16().collect();
+                    let layout = self.dwrite.CreateTextLayout(&utf16, &format, 64.0, 64.0)?;
+                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                    layout.GetMetrics(&mut metrics)?;
+                    let mut line =
+                        [windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS::default()];
+                    let mut lines = 0;
+                    layout.GetLineMetrics(Some(&mut line), &mut lines)?;
+                    Ok((layout, metrics.width, line[0].baseline))
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        let width = layouts
+            .iter()
+            .map(|(_, width, _)| *width)
+            .fold(1.0, f32::max)
+            .ceil();
+        let count = layouts.len().max(1) as f32;
+        let height = (cap + step * (count - 1.0) + 2.0 * pad).ceil();
+        let brush = self.draw(width as u32, height as u32, |dc| {
+            // SAFETY: The brush and layouts live for the drawing calls.
+            unsafe {
+                let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
+                for (row, (layout, letter_width, baseline)) in layouts.iter().enumerate() {
+                    let baseline_at = pad + cap + row as f32 * step;
+                    dc.DrawTextLayout(
+                        Vector2 {
+                            X: ((width - letter_width) / 2.0).round(),
+                            Y: (baseline_at - baseline).round(),
+                        },
+                        layout,
+                        &ink,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    );
+                }
+            }
+            Ok(())
+        })?;
+        Ok(LabelBrush {
+            brush,
+            width,
+            height,
+        })
+    }
+
     /// Creates an app-name label: a dark pill (light in light theme) with an
     /// arrow pointing at the icon: down on a bottom dock, toward the screen
     /// edge on a side dock (the label sits beside the icon there).
@@ -1687,39 +1805,59 @@ impl Gfx {
 
     /// Two switches, one on and one off: the control center glyph.
     pub fn control_center_brush(&self, scale: f32, ink: Ink) -> Result<LabelBrush> {
-        let (width, height) = ((19.0 * scale).round(), (16.0 * scale).round());
+        // Square, as macOS draws it: each switch about twice as long as tall.
+        let (width, height) = ((16.0 * scale).round(), (16.0 * scale).round());
+        // As macOS draws it: an outlined switch with its knob on the left, clear
+        // of the outline, over a filled switch with its knob cut out on the right.
         let brush = self.draw(width as u32, height as u32, |dc| {
-            let pill_height = height * 0.44;
+            // Whole pixels, so the outline and the space between the switches
+            // stay crisp at fractional display scales.
+            let pill_height = (height * 0.44).round();
             let radius = pill_height / 2.0;
-            let stroke = (1.2 * scale).max(1.0);
-            // SAFETY: The brush lives for the drawing calls.
+            let stroke = scale.round().max(1.0);
+            // The space between the knob and the outline, never under a pixel
+            // so it does not blur into the outline.
+            let gap = scale.max(1.0);
+            let knob = |row: f32, center: f32, r: f32| D2D1_ELLIPSE {
+                point: Vector2 {
+                    X: center,
+                    Y: row + radius,
+                },
+                radiusX: r,
+                radiusY: r,
+            };
+            // SAFETY: The brushes live for the drawing calls.
             unsafe {
                 let ink = dc.CreateSolidColorBrush(&ink.color(), None)?;
-                for (row, knob_right) in [(0.0, true), (height - pill_height, false)] {
-                    let pill = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: stroke / 2.0,
-                            top: row + stroke / 2.0,
-                            right: width - stroke / 2.0,
-                            bottom: row + pill_height - stroke / 2.0,
-                        },
-                        radiusX: radius,
-                        radiusY: radius,
-                    };
-                    dc.DrawRoundedRectangle(&pill, &ink, stroke, None);
-                    let center = if knob_right { width - radius } else { radius };
-                    dc.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: Vector2 {
-                                X: center,
-                                Y: row + radius,
-                            },
-                            radiusX: radius - stroke * 0.3,
-                            radiusY: radius - stroke * 0.3,
-                        },
-                        &ink,
-                    );
-                }
+                let outlined = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: stroke / 2.0,
+                        top: stroke / 2.0,
+                        right: width - stroke / 2.0,
+                        bottom: pill_height - stroke / 2.0,
+                    },
+                    radiusX: radius - stroke / 2.0,
+                    radiusY: radius - stroke / 2.0,
+                };
+                dc.DrawRoundedRectangle(&outlined, &ink, stroke, None);
+                dc.FillEllipse(&knob(0.0, radius, radius - stroke - gap), &ink);
+
+                let row = height - pill_height;
+                let filled = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: 0.0,
+                        top: row,
+                        right: width,
+                        bottom: height,
+                    },
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                dc.FillRoundedRectangle(&filled, &ink);
+                let clear = dc.CreateSolidColorBrush(&TRANSPARENT, None)?;
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                dc.FillEllipse(&knob(row, width - radius, radius * 0.62), &clear);
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             }
             Ok(())
         })?;

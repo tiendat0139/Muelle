@@ -1,7 +1,8 @@
-//! The dock's context menu, drawn like a macOS menu: frosted glass that
-//! follows the owner's complete theme, compact rows, and the selection in the
-//! system accent color. Mouse and full keyboard control (arrows, Home/End,
-//! Enter, Esc and the underlined letters of the native menu).
+//! The dock's context menu, drawn like a macOS menu: white glass over the
+//! blur when light (else an opaque panel in its palette), compact rows, and
+//! the selection in the system accent color. Mouse and full keyboard
+//! control (arrows, Home/End, Enter, Esc and the underlined letters of the
+//! native menu).
 //!
 //! With a screen reader or high contrast on, the native Windows menu is used
 //! instead: it is what assistive technology knows how to read and recolor.
@@ -1003,6 +1004,7 @@ pub(crate) fn apply_popup_frame(hwnd: HWND) -> bool {
     }
 }
 
+/// Menus are white glass when light and blurred, else opaque (see `Theme::for_menu`).
 pub(crate) fn draw_popup_background(
     gfx: &Gfx,
     layers: &VisualCollection,
@@ -1012,7 +1014,7 @@ pub(crate) fn draw_popup_background(
     scale: f32,
 ) -> Result<()> {
     let panel =
-        Theme::for_popup_look(look).panel(gfx, Vector2::new(width, height), 8.0 * scale, scale)?;
+        Theme::for_menu(look).panel(gfx, Vector2::new(width, height), 8.0 * scale, scale)?;
     layers.InsertAtBottom(&panel)?;
     Ok(())
 }
@@ -1237,7 +1239,7 @@ mod tests {
 
     #[test]
     #[ignore = "Private compositor surfaces only; no visible menu, focus or settings changes"]
-    fn native_context_menu_materials_keep_one_backdrop_and_honor_solid_fallbacks() -> Result<()> {
+    fn context_menus_are_white_glass_when_blurred_and_light_else_opaque() -> Result<()> {
         use crate::appearance::Material;
         use windows::{
             UI::Composition::{
@@ -1298,16 +1300,19 @@ mod tests {
                         )?;
                         assert_eq!(root.Children()?.Count()?, 1);
                         let (backdrops, gradients, colors) = inspect(&root)?;
-                        assert_eq!(backdrops, usize::from(glass.has_backdrop()));
-                        assert_eq!(
-                            gradients,
-                            2 * usize::from(
-                                material == Material::LiquidGlass && glass.is_translucent()
-                            )
-                        );
+                        let white_glass = light && glass.has_backdrop();
+                        assert_eq!(backdrops, usize::from(white_glass));
+                        assert_eq!(gradients, 0);
                         assert_eq!(colors.len(), 1);
-                        assert_eq!(colors[0].A == 255, !glass.is_translucent());
-                        let expected = Theme::for_popup_look(look)
+                        if white_glass {
+                            assert_eq!(
+                                (colors[0].R, colors[0].G, colors[0].B, colors[0].A),
+                                (255, 255, 255, crate::scene::MENU_GLASS_ALPHA)
+                            );
+                        } else {
+                            assert_eq!(colors[0].A, 255);
+                        }
+                        let expected = Theme::for_menu(look)
                             .fills(&gfx)?
                             .into_iter()
                             .find_map(|brush| brush.cast::<CompositionColorBrush>().ok())

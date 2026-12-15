@@ -38,7 +38,7 @@ use crate::surface::Surface;
 use crate::textfield::TextField;
 
 /// All sizes are in device independent pixels.
-const BAR_HEIGHT: f32 = 56.0;
+pub(crate) const BAR_HEIGHT: f32 = 56.0;
 /// The row of category chips under the search bar.
 const CHIPS_HEIGHT: f32 = 36.0;
 const CHIP_HEIGHT: f32 = 22.0;
@@ -51,7 +51,7 @@ const COMPACT_ROW_HEIGHT: f32 = 34.0;
 const BOTTOM_PADDING: f32 = 8.0;
 /// Space under the search bar when there are no section headings.
 const TOP_PADDING: f32 = 2.0;
-const TEXT_LEFT: f32 = 58.0;
+pub(crate) const TEXT_LEFT: f32 = 58.0;
 const MARGIN_RIGHT: f32 = 20.0;
 /// Space above and below the text of a full definition.
 const PANEL_PADDING: f32 = 8.0;
@@ -229,8 +229,19 @@ fn tint(material: Material, dark: bool) -> ((u8, u8, u8), f32) {
     }
 }
 
+/// Light glass over a blurred desktop: white over the blur, as the CSS
+/// `background: rgba(255, 255, 255, 0.45)` with `backdrop-filter: blur()`.
+/// The blur does the work of keeping the text readable.
+const LIGHT_GLASS: ((u8, u8, u8), f32) = ((255, 255, 255), 0.45);
+/// The edge of that glass: `border: 1px solid rgba(255, 255, 255, 0.3)`.
+const LIGHT_GLASS_RIM: f32 = 0.3;
+
 fn background(look: &Look) -> D2D1_COLOR_F {
-    let ((r, g, b), cover) = tint(look.material, look.dark);
+    let ((r, g, b), cover) = if look.glass.has_backdrop() && !look.dark {
+        LIGHT_GLASS
+    } else {
+        tint(look.material, look.dark)
+    };
     let alpha = if look.glass.is_translucent() {
         (cover * look.opacity).clamp(0.12, 0.97)
     } else {
@@ -264,7 +275,9 @@ impl Palette {
         } else {
             Self {
                 background,
-                rim: if translucent {
+                rim: if look.glass.has_backdrop() {
+                    color(255, 255, 255, LIGHT_GLASS_RIM)
+                } else if translucent {
                     color(255, 255, 255, 0.65)
                 } else {
                     color(0, 0, 0, 0.12)
@@ -1101,5 +1114,27 @@ mod tests {
         assert_eq!(translucent.rim.a, blurred.rim.a);
         assert_eq!(solid.background.a, 1.0);
         assert!(solid.rim.a < translucent.rim.a);
+    }
+
+    #[test]
+    fn light_glass_is_white_over_the_blur_with_a_faint_white_edge() {
+        let look = |glass| Look {
+            dark: false,
+            material: Material::Standard,
+            ..sample_look(glass)
+        };
+        let blurred = Palette::new(&look(Glass::Blurred));
+        assert_eq!(
+            (
+                blurred.background.r,
+                blurred.background.g,
+                blurred.background.b
+            ),
+            (1.0, 1.0, 1.0)
+        );
+        assert!((blurred.background.a - 0.45).abs() < 1e-6);
+        assert!((blurred.rim.a - 0.3).abs() < 1e-6);
+        // No blur behind it (Energy Saver): an opaque panel instead.
+        assert_eq!(Palette::new(&look(Glass::Solid)).background.a, 1.0);
     }
 }

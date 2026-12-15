@@ -451,6 +451,14 @@ impl App {
                     bar.set_picture(&self.gfx, picture)
                 })
                 .and_then(|()| {
+                    let gif = self
+                        .config
+                        .menu_bar_gif_file
+                        .as_deref()
+                        .filter(|_| self.config.menu_bar_gif);
+                    bar.set_gif(&self.gfx, gif)
+                })
+                .and_then(|()| {
                     let covered = primary_monitor()
                         .is_some_and(|monitor| tracker::foreground_is_fullscreen(monitor.screen));
                     bar.set_visible(!covered)

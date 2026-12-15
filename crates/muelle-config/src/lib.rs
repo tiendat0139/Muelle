@@ -169,6 +169,11 @@ pub struct Config {
     pub menu_bar_icon: MenuBarIcon,
     /// Muelle's copy of the user's picture, for `MenuBarIcon::Custom`.
     pub menu_bar_icon_file: Option<String>,
+    /// An animated GIF of the user's own in the menu bar, beside Task View.
+    /// Off by default.
+    pub menu_bar_gif: bool,
+    /// Muelle's copy of that GIF (see `muelle_shell::menu_gif`).
+    pub menu_bar_gif_file: Option<String>,
     /// The menu bar on every display, as macOS draws it, not only on the
     /// primary one. On by default; the other displays show the same bar,
     /// with the app name dimmed where that app is not.
@@ -861,6 +866,10 @@ impl Config {
             .menu_bar_icon_file
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty());
+        self.menu_bar_gif_file = self
+            .menu_bar_gif_file
+            .map(|file| file.trim().to_owned())
+            .filter(|file| !file.is_empty());
         self.search = self.search.sanitized();
         self.weather_location = self.weather_location.filter(|location| location.valid());
         self.weather_city = self.weather_city.filter(WeatherCity::valid);
@@ -967,6 +976,8 @@ impl Default for Config {
             menu_bar_circle_menu: true,
             menu_bar_icon: MenuBarIcon::Windows,
             menu_bar_icon_file: None,
+            menu_bar_gif: false,
+            menu_bar_gif_file: None,
             accessory_battery: false,
             weather: true,
             weather_compact: false,
@@ -1326,6 +1337,9 @@ mod tests {
         assert_eq!(newer.menu_bar_icon, MenuBarIcon::Ring);
         let blank: Config = serde_json::from_str(r#"{"menuBarIconFile":"  "}"#)?;
         assert_eq!(blank.sanitized().menu_bar_icon_file, None);
+        let gif: Config = serde_json::from_str(r#"{"menuBarGifFile":" "}"#)?;
+        assert!(!gif.menu_bar_gif);
+        assert_eq!(gif.sanitized().menu_bar_gif_file, None);
         let chosen: Config = serde_json::from_str(r#"{"menuBarCircle":false}"#)?;
         assert!(!chosen.menu_bar_circle);
         let saved: Config = serde_json::from_str(&serde_json::to_string(&chosen)?)?;

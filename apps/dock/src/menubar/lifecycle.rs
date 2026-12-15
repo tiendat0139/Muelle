@@ -141,7 +141,7 @@ impl MenuBar {
             accessory_retry_at: Instant::now() + Duration::from_secs(60),
             monitor: None,
             monitor_reading: muelle_shell::monitor::Reading::default(),
-            monitor_widths: (0.0, [0.0; 2]),
+            monitor_widths: (0.0, [0.0; 3]),
             hwnd,
             _target: target,
             surface,
@@ -242,6 +242,8 @@ impl MenuBar {
             volume_row_span: Span::default(),
             held: None,
             picture: None,
+            gif_file: None,
+            gif: None,
             icon_center: None,
             _network: primary
                 .then(|| NetworkWatch::new(hwnd.0 as isize, STATUS_CHANGED))
@@ -467,6 +469,8 @@ impl MenuBar {
             bar.set_clock_target(self.clock_target.as_deref());
             bar.visible = self.visible;
             bar.picture.clone_from(&self.picture);
+            // Decoded on its first draw, for its own display's scale.
+            bar.gif_file.clone_from(&self.gif_file);
             self.mirrors.push(bar);
         }
         // The name dims on the other displays only while there are some.
@@ -558,6 +562,7 @@ impl MenuBar {
         look.panel = self.panel;
         look.held = self.held;
         look.picture = self.picture.as_ref().map(|(file, _)| file.clone());
+        look.gif = self.gif_file.clone();
         look.dim_app = active.is_some_and(|active| active != display);
         // Only the primary bar shows the notices.
         look.notice = None;
